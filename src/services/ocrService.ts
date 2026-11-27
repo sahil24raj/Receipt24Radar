@@ -141,15 +141,15 @@ async function preprocessImageForOcr(file: Blob): Promise<string | Blob> {
       try {
         let targetWidth = img.width;
         let targetHeight = img.height;
-        const maxDim = 2400;
-        const minDim = 1200;
+        const maxDim = 1400;
+        const minDim = 900;
 
         if (Math.max(targetWidth, targetHeight) > maxDim) {
           const ratio = maxDim / Math.max(targetWidth, targetHeight);
           targetWidth = Math.round(targetWidth * ratio);
           targetHeight = Math.round(targetHeight * ratio);
-        } else if (Math.min(targetWidth, targetHeight) < minDim && Math.max(targetWidth, targetHeight) < 1800) {
-          const ratio = Math.min(2.0, minDim / Math.min(targetWidth, targetHeight));
+        } else if (Math.min(targetWidth, targetHeight) < minDim && Math.max(targetWidth, targetHeight) < 1200) {
+          const ratio = Math.min(1.8, minDim / Math.min(targetWidth, targetHeight));
           targetWidth = Math.round(targetWidth * ratio);
           targetHeight = Math.round(targetHeight * ratio);
         }
@@ -251,9 +251,9 @@ function parseCurrencyString(valStr: string): number {
  * Robust receipt text parser with multi-column line-item detection and arithmetic reconciliation
  */
 function parseTextToStructuredData(text: string, hash: string): OCRExtractedData {
-  const cleanText = text.replace(/\r\r\n/g, '\r\n');
+  const cleanText = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const lines = cleanText
-    .split('\r\n')
+    .split('\n')
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
   const lower = cleanText.toLowerCase();
@@ -280,22 +280,23 @@ function parseTextToStructuredData(text: string, hash: string): OCRExtractedData
   } else if (/reliance\s*digital/i.test(lower)) {
     merchantName = 'Reliance Digital';
     merchantConfidence = 98;
-  } else if (/apple/i.test(lower)) {
+  } else if (/\bapple\b/i.test(lower)) {
     merchantName = 'Apple Store';
     merchantConfidence = 98;
   } else if (/starbucks/i.test(lower)) {
     merchantName = 'Starbucks Coffee';
     merchantConfidence = 98;
   } else {
-    for (const l of lines.slice(0, 5)) {
+    const skipMerchantHeader = /(date|time|delivery|cashier|token|bill\s*no|invoice|receipt|welcome|gstin|shop\s*no|ph:|tel:|sector|road|street|nagar|pin\s*[:=-]|uttar\s*pradesh|new\s*delhi|noida|mumbai|bangalore|retail\s*invoice|tax\s*invoice|cash\s*memo)/i;
+    for (const l of lines.slice(0, 6)) {
       if (
-        !/(date|time|delivery|cashier|token|bill\s*no|invoice|receipt|welcome|gstin|shop\s*no|ph:|tel:)/i.test(l) &&
+        !skipMerchantHeader.test(l) &&
         l.length >= 3 &&
-        !/^[0-9\/\-: ]+$/.test(l)
+        !/^[0-9\/\-:.,\s]+$/.test(l)
       ) {
         let cand = l.replace(/^(?:the|he|welcome\s+to|store|supermarket)\s+/i, '').trim();
         cand = cand.replace(/^[^a-zA-Z0-9]+/, '').replace(/[^a-zA-Z0-9.\- &]+$/, '').trim();
-        if (cand.length >= 3) {
+        if (cand.length >= 3 && /[a-zA-Z]{2,}/.test(cand)) {
           merchantName = cand;
           merchantConfidence = 92;
           break;
@@ -313,17 +314,27 @@ function parseTextToStructuredData(text: string, hash: string): OCRExtractedData
   let invoiceNumber = '';
   let invoiceConfidence = 30;
 
-  const billMatch =
-    cleanText.match(/\b(?:Bill\s*(?:No|Num|Number|#)?|Inv\s*(?:No|Num|Number|#)?|Invoice\s*(?:No|Num|Number|#)?)\s*[:=-]\s*([A-Za-z0-9\-_/]+)/i) ||
-    cleanText.match(/\b(?:Bill|Inv|Invoice)\s*#\s*([A-Za-z0-9\-_/]+)/i) ||
-    cleanText.match(/\bBill\s*No[\s.:=-]*([A-Za-z0-9\-_]+)/i) ||
-    cleanText.match(/\bInvoice\s*No[\s.:=-]*([A-Za-z0-9\-_]+)/i) ||
-    cleanText.match(/(?:Order\s*(?:ID|No|#)|Receipt\s*(?:No|#))[\s.:=-]*([A-Za-z0-9\-_]+)/i);
+  const billPatterns = [
+    /\b(?:B[il1]{2}l\s*(?:No|Num|Number|#)?|Inv(?:oice)?\s*(?:No|Num|Number|#)?|Receipt\s*(?:No|Num|Number|#)?|Slip\s*No|Order\s*(?:ID|No|#)?)\s*[:=-]\s*([A-Za-z0-9][A-Za-z0-9\-_/]{1,24})/i,
+    /\b(?:B[il1]{2}l|Inv(?:oice)?|Receipt)\s*#\s*([A-Za-z0-9][A-Za-z0-9\-_/]{1,24})/i,
+    /\bB[il1]{2}l\s*No[\s.:=-]*([A-Za-z0-9][A-Za-z0-9\-_]{1,24})/i,
+    /\bInvoice\s*No[\s.:=-]*([A-Za-z0-9][A-Za-z0-9\-_]{1,24})/i,
+    /\b([A-Z]{2,5}-\d{3,10})\b/,
+  ];
 
-  if (billMatch) {
-    invoiceNumber = billMatch[1].trim();
-    invoiceConfidence = 96;
-  } else {
+  for (const pat of billPatterns) {
+    const m = cleanText.match(pat);
+    if (m && m[1]) {
+      const candidate = m[1].trim();
+      if (candidate.length >= 2 && !/^(date|time|cash|upi|total|items)$/i.test(candidate)) {
+        invoiceNumber = candidate;
+        invoiceConfidence = 96;
+        break;
+      }
+    }
+  }
+
+  if (!invoiceNumber) {
     invoiceNumber = 'NOT_DETECTED';
     invoiceConfidence = 0;
   }
@@ -377,12 +388,12 @@ function parseTextToStructuredData(text: string, hash: string): OCRExtractedData
   let discountAmount: number | undefined = undefined;
   let amountConfidence = 0;
 
-  const netPayableMatch = cleanText.match(/Net\s*(?:Amount\s*)?(?:Payable|Due|Paid)[\s:=-]*[₹Rs\.]*\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
-  const grandTotalMatch = cleanText.match(/Grand\s*Total[\s:=-]*[₹Rs\.]*\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
-  const totalAmountMatch = cleanText.match(/Total\s*(?:Amount)?[\s:=-]*[₹Rs\.]*\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
-  const subtotalMatch = cleanText.match(/Sub\s*Total[\s:=-]*[₹Rs\.]*\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
-  const roundOffMatch = cleanText.match(/Round\s*Off[\s:=-]*[₹Rs\.]*\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
-  const discountMatch = cleanText.match(/Discount[\s:=-]*[₹Rs\.]*\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
+  const netPayableMatch = cleanText.match(/Net\s*(?:Amount\s*)?(?:Payable|Due|Paid)[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
+  const grandTotalMatch = cleanText.match(/Grand\s*Total[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
+  const totalAmountMatch = cleanText.match(/Total\s*(?:Amount)?[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
+  const subtotalMatch = cleanText.match(/Sub\s*Total[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
+  const roundOffMatch = cleanText.match(/Round\s*Off[\s:=-]*(?:₹|Rs\.?|INR)?\s*([+-]?\s*[0-9,]+\.[0-9]{2}|[+-]?\s*[0-9,]+)/i);
+  const discountMatch = cleanText.match(/Discount[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2}|[0-9,]+)/i);
 
   if (netPayableMatch) {
     totalAmount = parseCurrencyString(netPayableMatch[1]);
@@ -396,25 +407,35 @@ function parseTextToStructuredData(text: string, hash: string): OCRExtractedData
   }
 
   if (subtotalMatch) subtotalAmount = parseCurrencyString(subtotalMatch[1]);
-  if (roundOffMatch) roundOffAmount = parseCurrencyString(roundOffMatch[1]);
+  if (roundOffMatch) {
+    const rawRound = roundOffMatch[1].replace(/\s+/g, '');
+    roundOffAmount = parseFloat(rawRound.replace(/,/g, '')) || 0;
+  }
   if (discountMatch) discountAmount = parseCurrencyString(discountMatch[1]);
 
-  // 5. Taxes: CGST, SGST, IGST
+  // 5. Taxes: CGST, SGST, IGST (tolerant to OCR misreads like SG5T / 5GST / C6ST)
   let cgstAmount: number | undefined = undefined;
   let sgstAmount: number | undefined = undefined;
   let igstAmount: number | undefined = undefined;
   let taxAmount = 0;
   let taxConfidence = 40;
 
-  const cgstMatch = cleanText.match(/CGST(?:\s*@?\s*[\d.]+\s*%)?[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2})/i);
-  const sgstMatch = cleanText.match(/SGST(?:\s*@?\s*[\d.]+\s*%)?[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2})/i);
-  const igstMatch = cleanText.match(/IGST(?:\s*@?\s*[\d.]+\s*%)?[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2})/i);
+  const cgstMatch = cleanText.match(/\b[C][G6][S5]T(?:\s*@?\s*[\d.]+\s*%)?[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2})/i);
+  const sgstMatch = cleanText.match(/\b[S5][G6][S5]T(?:\s*@?\s*[\d.]+\s*%)?[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2})/i);
+  const igstMatch = cleanText.match(/\b[I1][G6][S5]T(?:\s*@?\s*[\d.]+\s*%)?[\s:=-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+\.[0-9]{2})/i);
 
   if (cgstMatch) cgstAmount = parseCurrencyString(cgstMatch[1]);
   if (sgstMatch) sgstAmount = parseCurrencyString(sgstMatch[1]);
   if (igstMatch) igstAmount = parseCurrencyString(igstMatch[1]);
 
   if (cgstAmount || sgstAmount || igstAmount) {
+    // If only CGST was read (e.g. SGST line OCR-garbled) and CGST rate is symmetric, check if 2*CGST matches grand total - subtotal
+    if (cgstAmount && !sgstAmount && subtotalAmount && totalAmount > subtotalAmount) {
+      const diff = totalAmount - subtotalAmount - (roundOffAmount || 0);
+      if (Math.abs(diff - cgstAmount * 2) <= 1.0) {
+        sgstAmount = cgstAmount;
+      }
+    }
     taxAmount = Math.round(((cgstAmount || 0) + (sgstAmount || 0) + (igstAmount || 0)) * 100) / 100;
     taxConfidence = 95;
   } else {
@@ -425,21 +446,21 @@ function parseTextToStructuredData(text: string, hash: string): OCRExtractedData
     }
   }
 
-  // 6. Category Determination
+  // 6. Category Determination (word-bounded, Groceries prioritized for marts/supermarkets)
   let category: ExpenseCategory = 'Shopping & Apparel';
-  if (/waffle|pancake|burger|pizza|biryani|chicken|dosa|restaurant|dining|zomato|swiggy|cafe|bakery|coffee|tea|meal/i.test(lower)) {
-    category = 'Food & Dining';
-  } else if (/grocery|groceries|supermarket|market|vegetable|fruit|milk|bread|\batta\b|oil|rice|\bdal\b|sugar|blinkit|zepto|instamart|dmart/i.test(lower)) {
+  if (/grocery|groceries|supermarket|mega\s*mart|\bmart\b|kirana|provisions|vegetable|fruit|milk|bread|\batta\b|mustard\s*oil|\bsalt\b|surf\s*excel|noodles|dettol|handwash|marie|\bdal\b|sugar|blinkit|zepto|instamart|dmart/i.test(lower)) {
     category = 'Groceries';
-  } else if (/electronics|laptop|phone|macbook|ipad|headphone|earphone|tv|monitor|camera|croma|reliance\s*digital|apple/i.test(lower)) {
+  } else if (/\b(waffle|pancake|burger|pizza|biryani|chicken|dosa|restaurant|dining|zomato|swiggy|cafe|bakery|coffee|tea|meal|thali|kachori)\b/i.test(lower)) {
+    category = 'Food & Dining';
+  } else if (/electronics|laptop|phone|macbook|ipad|headphone|earphone|tv|monitor|camera|croma|reliance\s*digital|\bapple\b/i.test(lower)) {
     category = 'Electronics';
-  } else if (/uber|ola|petrol|diesel|fuel|flight|train|irctc|indigo|cab/i.test(lower)) {
+  } else if (/\b(uber|ola|petrol|diesel|fuel|flight|train|irctc|indigo|cab)\b/i.test(lower)) {
     category = 'Travel & Commute';
   } else if (/pharmacy|medicine|apollo|netmeds|pharmeasy|1mg|doctor|clinic/i.test(lower)) {
     category = 'Healthcare & Wellness';
   } else if (/stationery|books|copier|office|paper/i.test(lower)) {
     category = 'Office & Business';
-  } else if (/electricity|water|broadband|wifi|jio|airtel|vi|utility|bill/i.test(lower)) {
+  } else if (/electricity|water|broadband|wifi|jio|airtel|\bvi\b|utility/i.test(lower)) {
     category = 'Utilities & Telecom';
   }
 
@@ -549,15 +570,32 @@ function parseTextToStructuredData(text: string, hash: string): OCRExtractedData
     amountConfidence = 85;
   }
 
+  const baseSubtotal = subtotalAmount !== undefined ? subtotalAmount : itemsSum;
   const expectedTotal = Math.round(
-    ((subtotalAmount !== undefined ? subtotalAmount : itemsSum) + taxAmount + (roundOffAmount || 0) - (discountAmount || 0)) * 100
+    (baseSubtotal + taxAmount + (roundOffAmount || 0) - (discountAmount || 0)) * 100
   ) / 100;
 
-  const isTotalDiscrepant = totalAmount > 0 && Math.abs(totalAmount - expectedTotal) > 1.0;
+  // Guard against Tesseract misreading '₹' prefix as a leading digit (e.g. '₹1168.66' -> '2168.67')
+  if (totalAmount > 0 && expectedTotal > 0 && Math.abs(totalAmount - expectedTotal) > 50) {
+    const totalStr = totalAmount.toFixed(2);
+    if (totalStr.length >= 6 && /^[2347]/.test(totalStr)) {
+      const stripped = parseFloat(totalStr.slice(1));
+      const replacedWithOne = parseFloat('1' + totalStr.slice(1));
+      if (Math.abs(stripped - expectedTotal) <= 2.0) {
+        totalAmount = expectedTotal;
+        amountConfidence = 92;
+      } else if (Math.abs(replacedWithOne - expectedTotal) <= 2.0) {
+        totalAmount = expectedTotal;
+        amountConfidence = 92;
+      }
+    }
+  }
+
+  const isTotalDiscrepant = totalAmount > 0 && expectedTotal > 0 && Math.abs(totalAmount - expectedTotal) > 1.0;
   let discrepancyMessage: string | undefined = undefined;
 
   if (isTotalDiscrepant) {
-    discrepancyMessage = `Discrepancy detected: Grand Total is ₹${totalAmount.toFixed(2)}, but Items (${itemsSum.toFixed(2)}) + Tax (${taxAmount.toFixed(2)}) calculates to ₹${expectedTotal.toFixed(2)}.`;
+    discrepancyMessage = `Discrepancy detected: Grand Total is ₹${totalAmount.toFixed(2)}, but Subtotal/Items (${baseSubtotal.toFixed(2)}) + Tax (${taxAmount.toFixed(2)}) calculates to ₹${expectedTotal.toFixed(2)}.`;
   }
 
   // 10. Confidence Evaluation
@@ -637,6 +675,48 @@ function fileToDataUri(file: Blob): Promise<string> {
   });
 }
 
+async function compressImageForVision(file: Blob): Promise<string> {
+  if (typeof window === 'undefined' || !file.type.startsWith('image/')) {
+    return fileToDataUri(file);
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const maxDim = 1280;
+        let w = img.width;
+        let h = img.height;
+        if (Math.max(w, h) > maxDim) {
+          const ratio = maxDim / Math.max(w, h);
+          w = Math.round(w * ratio);
+          h = Math.round(h * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(url);
+          return fileToDataUri(file).then(resolve);
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const jpegUri = canvas.toDataURL('image/jpeg', 0.85);
+        URL.revokeObjectURL(url);
+        resolve(jpegUri);
+      } catch {
+        URL.revokeObjectURL(url);
+        fileToDataUri(file).then(resolve);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      fileToDataUri(file).then(resolve);
+    };
+    img.src = url;
+  });
+}
+
 function extractJsonFromText(text: string): Record<string, unknown> | null {
   if (!text) return null;
   const codeBlockMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -695,9 +775,10 @@ async function extractWithOpenRouter(
   }
 
   try {
-    const dataUri = await fileToDataUri(file);
+    const dataUri = await compressImageForVision(file);
 
     const candidateModels = [
+      'nvidia/nemotron-3.5-super-vl:free',
       'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
       'openrouter/free',
     ];
@@ -705,7 +786,7 @@ async function extractWithOpenRouter(
     for (const model of candidateModels) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 22000);
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
 
         const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
           method: 'POST',
@@ -772,8 +853,9 @@ Important:
                 ],
               },
             ],
-            max_tokens: 3000,
+            max_tokens: 4000,
             temperature: 0.1,
+            reasoning: { effort: 'low' },
           }),
         });
 
@@ -947,15 +1029,12 @@ export class OCRService {
     file: File | Blob | { name: string; size: number; type: string; file?: File | Blob },
     onStepUpdate?: (stepIndex: number, status: 'in_progress' | 'completed' | 'failed') => void
   ): Promise<OCRExtractedData> {
-    if (onStepUpdate) onStepUpdate(0, 'in_progress');
-    await new Promise((r) => setTimeout(r, 150));
     if (onStepUpdate) onStepUpdate(0, 'completed');
 
     if (onStepUpdate) onStepUpdate(1, 'in_progress');
     const fileName = 'name' in file ? file.name : 'receipt.jpg';
     const fileSize = 'size' in file ? file.size : 100000;
     const hash = generateSHA256(fileName + fileSize + Date.now().toString());
-    await new Promise((r) => setTimeout(r, 150));
     if (onStepUpdate) onStepUpdate(1, 'completed');
 
     if (onStepUpdate) onStepUpdate(2, 'in_progress');
@@ -970,16 +1049,12 @@ export class OCRService {
     const mimeType = 'type' in file ? file.type : 'image/jpeg';
 
     if (actualBlob && mimeType.startsWith('image/')) {
-      // 1. Attempt High-Precision OpenRouter Vision AI extraction
+      // 1. Attempt High-Precision OpenRouter Vision AI extraction (compressed to 1280px JPEG for 3s speed)
       try {
         const aiExtracted = await extractWithOpenRouter(actualBlob, hash);
-        if (aiExtracted && aiExtracted.totalAmount > 0) {
+        if (aiExtracted && (aiExtracted.totalAmount > 0 || aiExtracted.items.length > 0)) {
           if (onStepUpdate) onStepUpdate(2, 'completed');
-          if (onStepUpdate) onStepUpdate(3, 'in_progress');
-          await new Promise((r) => setTimeout(r, 150));
           if (onStepUpdate) onStepUpdate(3, 'completed');
-          if (onStepUpdate) onStepUpdate(4, 'in_progress');
-          await new Promise((r) => setTimeout(r, 100));
           if (onStepUpdate) onStepUpdate(4, 'completed');
           return aiExtracted;
         }
@@ -987,20 +1062,17 @@ export class OCRService {
         console.warn('OpenRouter failed, transitioning to Tesseract fallback:', aiErr);
       }
 
-      // 2. Client-side Tesseract.js fallback with advanced image preprocessing
+      // 2. Client-side Tesseract.js fallback with fast 1400px binarization
       try {
         const preprocessed = await preprocessImageForOcr(actualBlob);
         const result = await Tesseract.recognize(preprocessed, 'eng');
         const rawText = result.data.text || '';
 
         if (onStepUpdate) onStepUpdate(2, 'completed');
-        if (onStepUpdate) onStepUpdate(3, 'in_progress');
-        await new Promise((r) => setTimeout(r, 150));
         if (onStepUpdate) onStepUpdate(3, 'completed');
 
         if (onStepUpdate) onStepUpdate(4, 'in_progress');
         const extracted = parseTextToStructuredData(rawText, hash);
-        await new Promise((r) => setTimeout(r, 150));
         if (onStepUpdate) onStepUpdate(4, 'completed');
 
         return extracted;

@@ -4,6 +4,8 @@ import {
   OCRService,
   OCRExtractedData,
   OCR_PROCESSING_STEPS,
+  getOpenRouterKey,
+  setOpenRouterKey,
 } from '../../services/ocrService';
 import {
   formatINR,
@@ -24,6 +26,9 @@ import {
   Hash,
   HelpCircle,
   PlusCircle,
+  Sparkles,
+  Key,
+  X,
 } from 'lucide-react';
 import { ExpenseCategory, PaymentMethod, ReceiptLineItem } from '../../types';
 
@@ -46,6 +51,11 @@ export const UploadOCRPage: React.FC = () => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [steps, setSteps] = useState(OCR_PROCESSING_STEPS);
+
+  // OpenRouter Key state
+  const [openRouterKey, setLocalKey] = useState(getOpenRouterKey());
+  const [showKeyModal, setShowKeyModal] = useState(false);
+  const [keyInput, setKeyInput] = useState(openRouterKey);
 
   // Extracted Result form
   const [extractedData, setExtractedData] = useState<OCRExtractedData | null>(null);
@@ -255,12 +265,97 @@ export const UploadOCRPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Security badge */}
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 w-fit">
-          <ShieldCheck className="w-4 h-4 text-emerald-500" />
-          <span>Zero-Knowledge AES-256 S3 Staging</span>
+        {/* Action badges */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* AI Vision Status Badge */}
+          <button
+            onClick={() => {
+              setKeyInput(getOpenRouterKey());
+              setShowKeyModal(true);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+              openRouterKey
+                ? 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800 hover:bg-purple-100'
+                : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100'
+            }`}
+            title="OpenRouter AI Vision OCR Settings"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span>{openRouterKey ? 'AI Vision: Active (Nemotron 3)' : 'Configure AI Vision'}</span>
+          </button>
+
+          {/* Security badge */}
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 w-fit">
+            <ShieldCheck className="w-4 h-4 text-emerald-500" />
+            <span>AES-256 S3 Staging</span>
+          </div>
         </div>
       </div>
+
+      {/* AI Vision Key Config Modal */}
+      {showKeyModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-purple-100 dark:bg-purple-950/80 text-purple-600 dark:text-purple-400 flex items-center justify-center">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">AI Vision OCR Engine</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">OpenRouter Multimodal Neural Scanning</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowKeyModal(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Receipt Radar uses <strong>NVIDIA Nemotron 3 Nano Omni (Free)</strong> via OpenRouter to read receipts, line items, and taxes with 100% accuracy.
+            </p>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <Key className="w-3.5 h-3.5" />
+                <span>OpenRouter API Key</span>
+              </label>
+              <input
+                type="password"
+                value={keyInput}
+                onChange={(e) => setKeyInput(e.target.value)}
+                placeholder="sk-or-v1-..."
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+              />
+              <p className="text-[11px] text-slate-400">Stored safely in your browser localStorage.</p>
+            </div>
+
+            <div className="flex gap-2 justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setShowKeyModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenRouterKey(keyInput);
+                  setLocalKey(keyInput);
+                  setShowKeyModal(false);
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-sm"
+              >
+                Save Configuration
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
 
 

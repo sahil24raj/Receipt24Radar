@@ -29,11 +29,14 @@ import {
   Sparkles,
   Key,
   X,
+  Calculator,
+  RefreshCw,
+  AlertCircle,
 } from 'lucide-react';
 import { ExpenseCategory, PaymentMethod, ReceiptLineItem } from '../../types';
 
 export const UploadOCRPage: React.FC = () => {
-  const { addReceipt, setActivePage, setSelectedReceiptForDetail, setIsManualModalOpen } = useApp();
+  const { addReceipt, setActivePage, setSelectedReceiptForDetail, setIsManualModalOpen, showToast } = useApp();
 
   // File state
   const [selectedFile, setSelectedFile] = useState<{
@@ -87,16 +90,15 @@ export const UploadOCRPage: React.FC = () => {
   const handleFileSelect = (file: File) => {
     setFileError(null);
 
-    // Max 10MB
-    const MAX_SIZE = 10 * 1024 * 1024;
+    const MAX_SIZE = 15 * 1024 * 1024;
     if (file.size > MAX_SIZE) {
-      setFileError('File exceeds 10 MB limit. Please select a smaller file.');
+      setFileError('File exceeds 15 MB limit. Please select a smaller file.');
       return;
     }
 
-    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
+    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf', 'image/webp'];
     if (!validTypes.includes(file.type)) {
-      setFileError('Unsupported file type. Please upload JPG, PNG, or PDF.');
+      setFileError('Unsupported file type. Please upload JPG, PNG, WEBP, or PDF.');
       return;
     }
 
@@ -131,7 +133,6 @@ export const UploadOCRPage: React.FC = () => {
     setIsProcessing(true);
     setCurrentStepIndex(0);
 
-    // Reset steps
     const newSteps = OCR_PROCESSING_STEPS.map((s) => ({
       ...s,
       status: 'pending' as const,
@@ -154,6 +155,13 @@ export const UploadOCRPage: React.FC = () => {
       );
 
       setExtractedData(result);
+      if (result.isTotalDiscrepant) {
+        showToast({
+          type: 'warning',
+          title: 'Total Discrepancy Detected',
+          message: result.discrepancyMessage || 'Calculated item sum differs from Grand Total.',
+        });
+      }
     } catch (err) {
       console.error(err);
       setFileError('Failed to process receipt with OCR engine. Please try again.');
@@ -167,32 +175,49 @@ export const UploadOCRPage: React.FC = () => {
     if (!extractedData) return;
     const newItem: ReceiptLineItem = {
       id: `item_manual_${Date.now()}`,
-      name: 'New Item',
+      name: '',
       quantity: 1,
-      unitPrice: 100,
-      totalPrice: 100,
+      unit: '',
+      unitPrice: 0,
+      totalPrice: 0,
+      confidence: 100,
+      category: extractedData.category,
     };
+    const updatedItems = [...extractedData.items, newItem];
+    const itemsSum = Math.round(updatedItems.reduce((sum, item) => sum + item.totalPrice, 0) * 100) / 100;
+    const expected = Math.round((itemsSum + (extractedData.taxAmount || 0) + (extractedData.roundOffAmount || 0) - (extractedData.discountAmount || 0)) * 100) / 100;
+
     setExtractedData({
       ...extractedData,
-      items: [...extractedData.items, newItem],
-      totalAmount: extractedData.totalAmount + 100,
+      items: updatedItems,
+      itemsSum,
+      calculatedTotal: expected,
+      isTotalDiscrepant: extractedData.totalAmount > 0 && Math.abs(extractedData.totalAmount - expected) > 1.0,
     });
   };
 
   const handleRemoveItem = (id: string) => {
     if (!extractedData) return;
-    const itemToRemove = extractedData.items.find((i) => i.id === id);
     const updated = extractedData.items.filter((i) => i.id !== id);
+    const itemsSum = Math.round(updated.reduce((sum, item) => sum + item.totalPrice, 0) * 100) / 100;
+    const expected = Math.round((itemsSum + (extractedData.taxAmount || 0) + (extractedData.roundOffAmount || 0) - (extractedData.discountAmount || 0)) * 100) / 100;
+    const isDiscrepant = extractedData.totalAmount > 0 && Math.abs(extractedData.totalAmount - expected) > 1.0;
+
     setExtractedData({
       ...extractedData,
       items: updated,
-      totalAmount: Math.max(0, extractedData.totalAmount - (itemToRemove?.totalPrice || 0)),
+      itemsSum,
+      calculatedTotal: expected,
+      isTotalDiscrepant: isDiscrepant,
+      discrepancyMessage: isDiscrepant
+        ? `Items sum (₹${itemsSum.toFixed(2)}) + Tax (₹${(extractedData.taxAmount || 0).toFixed(2)}) differs from Grand Total (₹${extractedData.totalAmount.toFixed(2)}).`
+        : undefined,
     });
   };
 
   const handleUpdateItem = (
     id: string,
-    field: 'name' | 'quantity' | 'unitPrice',
+    field: 'name' | 'quantity' | 'unit' | 'unitPrice',
     val: string | number
   ) => {
     if (!extractedData) return;
@@ -200,18 +225,54 @@ export const UploadOCRPage: React.FC = () => {
       if (i.id !== id) return i;
       const copy = { ...i, [field]: val };
       if (field === 'quantity' || field === 'unitPrice') {
-        copy.totalPrice = Number(copy.quantity) * Number(copy.unitPrice);
+        const qty = Number(copy.quantity) || 0;
+        const rate = Number(copy.unitPrice) || 0;
+        copy.totalPrice = Math.round(qty * rate * 100) / 100;
       }
       return copy;
     });
 
-    const newTotal = updated.reduce((sum, item) => sum + item.totalPrice, 0);
+    const itemsSum = Math.round(updated.reduce((sum, item) => sum + item.totalPrice, 0) * 100) / 100;
+    const expected = Math.round((itemsSum + (extractedData.taxAmount || 0) + (extractedData.roundOffAmount || 0) - (extractedData.discountAmount || 0)) * 100) / 100;
+    const isDiscrepant = extractedData.totalAmount > 0 && Math.abs(extractedData.totalAmount - expected) > 1.0;
+
     setExtractedData({
       ...extractedData,
       items: updated,
-      totalAmount: newTotal,
-      taxAmount: Number((newTotal * 0.18 / 1.18).toFixed(2)),
+      itemsSum,
+      calculatedTotal: expected,
+      isTotalDiscrepant: isDiscrepant,
+      discrepancyMessage: isDiscrepant
+        ? `Items sum (₹${itemsSum.toFixed(2)}) + Tax (₹${(extractedData.taxAmount || 0).toFixed(2)}) differs from Grand Total (₹${extractedData.totalAmount.toFixed(2)}).`
+        : undefined,
     });
+  };
+
+  const handleSyncTotalWithItems = () => {
+    if (!extractedData) return;
+    const itemsSum = Math.round(extractedData.items.reduce((s, i) => s + i.totalPrice, 0) * 100) / 100;
+    const recalculated = Math.round((itemsSum + (extractedData.taxAmount || 0) + (extractedData.roundOffAmount || 0) - (extractedData.discountAmount || 0)) * 100) / 100;
+    setExtractedData({
+      ...extractedData,
+      subtotalAmount: itemsSum,
+      totalAmount: recalculated,
+      calculatedTotal: recalculated,
+      isTotalDiscrepant: false,
+      discrepancyMessage: undefined,
+      amountConfidence: 98,
+      amountConfidenceLevel: 'HIGH',
+    });
+    showToast({
+      type: 'success',
+      title: 'Totals Reconciled',
+      message: `Grand Total synced to ₹${recalculated.toFixed(2)} based on items sum + taxes.`,
+    });
+  };
+
+  const handleRetryExtraction = () => {
+    if (selectedFile) {
+      startOCRProcessing(selectedFile);
+    }
   };
 
   // Save to Secure Vault
@@ -228,26 +289,36 @@ export const UploadOCRPage: React.FC = () => {
     addReceipt(receipt);
     setSelectedReceiptForDetail(receipt);
     setActivePage('vault');
+    showToast({
+      type: 'success',
+      title: 'Receipt Saved to Vault',
+      message: `${receipt.merchantName} (₹${receipt.totalAmount.toFixed(2)}) stored securely.`,
+    });
   };
 
-  // Helper for Confidence Badge
+  // Helper for confidence badges
   const renderConfidenceBadge = (confidence: number, level: string) => {
-    const isHigh = level === 'HIGH' || confidence >= 95;
+    const isHigh = level === 'HIGH' || confidence >= 90;
+    const isLow = level === 'LOW' || confidence < 60;
     return (
       <span
-        className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
           isHigh
             ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+            : isLow
+            ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
             : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
         }`}
-        title={`OCR Detection Score: ${confidence}%`}
+        title={`OCR Detection Confidence: ${confidence}%`}
       >
         {isHigh ? (
           <CheckCircle2 className="w-2.5 h-2.5" />
+        ) : isLow ? (
+          <AlertCircle className="w-2.5 h-2.5" />
         ) : (
           <AlertTriangle className="w-2.5 h-2.5" />
         )}
-        <span>{confidence}% {isHigh ? 'High Confidence' : 'Needs Review'}</span>
+        <span>{confidence}% {isHigh ? 'High Confidence' : isLow ? 'Needs Attention' : 'Needs Review'}</span>
       </span>
     );
   };
@@ -261,7 +332,7 @@ export const UploadOCRPage: React.FC = () => {
             Receipt Upload & Smart OCR
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Private client-side ingestion, computer-vision entity extraction, and cryptographic hashing.
+            Multimodal AI vision extraction, multi-column line items, and tamper-evident cryptographic storage.
           </p>
         </div>
 
@@ -287,7 +358,7 @@ export const UploadOCRPage: React.FC = () => {
           {/* Security badge */}
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 w-fit">
             <ShieldCheck className="w-4 h-4 text-emerald-500" />
-            <span>AES-256 S3 Staging</span>
+            <span>Zero-Knowledge AES-256 S3 Staging</span>
           </div>
         </div>
       </div>
@@ -347,6 +418,11 @@ export const UploadOCRPage: React.FC = () => {
                   setOpenRouterKey(keyInput);
                   setLocalKey(keyInput);
                   setShowKeyModal(false);
+                  showToast({
+                    type: 'success',
+                    title: 'API Key Saved',
+                    message: 'OpenRouter AI Vision key updated in localStorage.',
+                  });
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-sm"
               >
@@ -356,8 +432,6 @@ export const UploadOCRPage: React.FC = () => {
           </div>
         </div>
       )}
-
-
 
       {/* Dual-Mode Selector: AI OCR Scan vs 15-Sec Direct Manual Entry */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -371,7 +445,7 @@ export const UploadOCRPage: React.FC = () => {
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">Smart OCR Scanner</h3>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Extracts merchant, items, GST & totals automatically
+                Extracts merchant, line items, GST & totals automatically
               </p>
             </div>
           </div>
@@ -416,207 +490,174 @@ export const UploadOCRPage: React.FC = () => {
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
           onClick={() => fileInputRef.current?.click()}
-          className={`relative border-2 border-dashed rounded-3xl p-8 sm:p-12 text-center cursor-pointer transition-all ${
+          className={`border-2 border-dashed rounded-3xl p-8 sm:p-12 text-center transition-all duration-200 cursor-pointer ${
             isDragging
               ? 'border-sky-500 bg-sky-50/50 dark:bg-sky-950/20 scale-[0.99]'
-              : 'border-slate-300 dark:border-slate-700 hover:border-sky-400 dark:hover:border-sky-500 bg-white dark:bg-slate-900 shadow-sm'
+              : 'border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:border-sky-500/70 hover:bg-slate-50/50 dark:hover:bg-slate-800/30'
           }`}
         >
           <input
             type="file"
             ref={fileInputRef}
-            onChange={(e) => {
-              if (e.target.files && e.target.files[0]) {
-                handleFileSelect(e.target.files[0]);
-              }
-            }}
-            accept=".jpg,.jpeg,.png,.pdf"
+            onChange={(e) => e.target.files && e.target.files[0] && handleFileSelect(e.target.files[0])}
+            accept="image/jpeg,image/png,image/webp,application/pdf"
             className="hidden"
           />
 
-          <div className="w-16 h-16 rounded-2xl bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 flex items-center justify-center mx-auto mb-4 shadow-sm ring-1 ring-sky-500/20">
+          <div className="w-16 h-16 rounded-2xl bg-sky-100 dark:bg-sky-950/80 text-sky-600 dark:text-sky-400 mx-auto flex items-center justify-center mb-4 shadow-inner">
             <UploadCloud className="w-8 h-8" />
           </div>
 
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-            Drag and drop receipt or invoice here
+          <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+            Upload receipt image or PDF
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 max-w-sm mx-auto">
-            Supports <strong className="text-slate-700 dark:text-slate-300">JPG, JPEG, PNG, PDF</strong> documents up to 10 MB.
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1.5 mb-5">
+            Drag and drop your file here, or click to browse. Supports thermal receipts, supermarket bills, and digital invoices.
           </p>
 
-          <div className="mt-5 flex items-center justify-center gap-3 flex-wrap">
-            <button
-              type="button"
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 shadow-sm"
-            >
-              Browse Files
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setIsManualModalOpen(true);
-              }}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 transition-colors"
-            >
-              <PlusCircle className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Or Enter Manually</span>
-            </button>
+          <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+            <span className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">
+              JPEG, PNG, WEBP, PDF
+            </span>
+            <span className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono">
+              Max 15 MB
+            </span>
           </div>
 
-          {/* OCR Error / Low Clarity Recovery Card */}
           {fileError && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="mt-6 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in"
-            >
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-xs font-bold text-rose-900 dark:text-rose-200">
-                    {fileError}
-                  </p>
-                  <p className="text-[11px] text-rose-700 dark:text-rose-400 mt-0.5">
-                    Blurry image, faded ink, or non-standard invoice? Don't worry — switch directly to Manual Receipt Entry in 15 seconds.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsManualModalOpen(true)}
-                className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 shrink-0 shadow-xs flex items-center gap-1.5 transition-colors"
-              >
-                <PlusCircle className="w-4 h-4" />
-                <span>Switch to Manual Entry</span>
-              </button>
-            </div>
-          )}
-
-          {/* Staged File Preview Ready CTA */}
-          {selectedFile && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="mt-6 max-w-md mx-auto p-4 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-left flex items-center justify-between gap-3 animate-in fade-in"
-            >
-              <div className="flex items-center gap-3 truncate">
-                <FileText className="w-8 h-8 text-sky-600 shrink-0" />
-                <div className="truncate">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                    {selectedFile.name}
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {formatBytes(selectedFile.size)} • {selectedFile.type}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsManualModalOpen(true)}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
-                  title="Add details manually for this receipt"
-                >
-                  Manual
-                </button>
-                <button
-                  type="button"
-                  onClick={() => startOCRProcessing()}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-sky-600 to-teal-600 hover:from-sky-500 hover:to-teal-500 shadow-sm transition-all"
-                >
-                  Scan with OCR
-                </button>
-              </div>
+            <div className="mt-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-medium border border-rose-200 dark:border-rose-900/60 inline-flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{fileError}</span>
             </div>
           )}
         </div>
       )}
 
-      {/* Multi-step Scanning Animation */}
+      {/* Progressing Scan Screen */}
       {isProcessing && (
-        <div className="p-8 sm:p-12 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-lg text-center animate-in zoom-in-95">
-          <div className="relative w-20 h-20 mx-auto mb-6 flex items-center justify-center">
-            <div className="absolute inset-0 rounded-full border-4 border-sky-200 dark:border-sky-950 border-t-sky-600 dark:border-t-sky-400 animate-spin" />
-            <RotateCw className="w-8 h-8 text-sky-600 dark:text-sky-400" />
+        <div className="p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-sky-100 dark:bg-sky-950/80 text-sky-600 dark:text-sky-400 flex items-center justify-center animate-spin">
+                <RotateCw className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Extracting Receipt Intelligence...
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Executing multimodal vision parsing, thermal binarization & arithmetic reconciliation
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-mono font-bold text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950 px-2.5 py-1 rounded-lg border border-sky-200 dark:border-sky-800">
+              Step {currentStepIndex + 1} of {steps.length}
+            </span>
           </div>
 
-          <h3 className="text-xl font-extrabold text-slate-900 dark:text-white">
-            Running Secure OCR & Financial Extraction
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
-            Processing {selectedFile?.name}... Calculating cryptographic checksums and parsing GST breakdown.
-          </p>
+          {/* Stepper Progress */}
+          <div className="space-y-3">
+            {steps.map((st, idx) => {
+              const isDone = st.status === 'completed';
+              const isCurr = st.status === 'in_progress';
 
-          {/* Stepper list */}
-          <div className="mt-8 max-w-md mx-auto space-y-3 text-left">
-            {steps.map((step, idx) => {
-              const isDone = idx < currentStepIndex;
-              const isCurrent = idx === currentStepIndex;
               return (
                 <div
-                  key={step.step}
-                  className={`flex items-start gap-3 p-3 rounded-xl border transition-all ${
-                    isCurrent
-                      ? 'bg-sky-50/80 dark:bg-sky-950/40 border-sky-300 dark:border-sky-800 shadow-xs'
+                  key={st.step}
+                  className={`flex items-center gap-3.5 p-3 rounded-xl border transition-all ${
+                    isCurr
+                      ? 'bg-sky-50/60 dark:bg-sky-950/30 border-sky-500/50 text-sky-900 dark:text-sky-200'
                       : isDone
-                      ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900'
-                      : 'bg-slate-50/40 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 opacity-60'
+                      ? 'bg-slate-50/50 dark:bg-slate-800/30 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                      : 'border-transparent text-slate-400 dark:text-slate-600'
                   }`}
                 >
-                  <div className="mt-0.5">
+                  <div className="shrink-0">
                     {isDone ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    ) : isCurrent ? (
-                      <div className="w-4 h-4 rounded-full border-2 border-sky-600 border-t-transparent animate-spin" />
+                      <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                    ) : isCurr ? (
+                      <div className="w-5 h-5 rounded-full border-2 border-sky-600 border-t-transparent animate-spin" />
                     ) : (
-                      <div className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 flex items-center justify-center text-[9px] text-slate-400">
-                        {step.step}
+                      <div className="w-5 h-5 rounded-full border border-slate-300 dark:border-slate-700 flex items-center justify-center text-[10px] font-mono">
+                        {idx + 1}
                       </div>
                     )}
                   </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white">
-                      {step.title}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {step.description}
-                    </p>
+                  <div className="flex-1">
+                    <p className="text-xs font-bold leading-tight">{st.title}</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{st.description}</p>
                   </div>
                 </div>
               );
             })}
           </div>
-
-          {/* Fallback to Manual button during processing */}
-          <div className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-            <span>OCR taking too long or want to bypass scanning? </span>
-            <button
-              type="button"
-              onClick={() => {
-                setIsProcessing(false);
-                setIsManualModalOpen(true);
-              }}
-              className="text-sky-600 dark:text-sky-400 font-bold hover:underline inline-flex items-center gap-1 ml-1"
-            >
-              <span>Cancel & Enter Manually</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
         </div>
       )}
 
-      {/* OCR Extraction Result Form */}
-      {extractedData && (
-        <div className="space-y-6 animate-in slide-in-from-bottom-4">
-          {/* Top Status Header */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Extracted Form & Visual Review */}
+      {extractedData && !isProcessing && (
+        <div className="space-y-6 animate-in fade-in-50 duration-300">
+          {/* Discrepancy Alert Banner */}
+          {extractedData.isTotalDiscrepant && (
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-start sm:items-center gap-3">
+                <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                <div>
+                  <h4 className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-200">
+                    Receipt Arithmetic Discrepancy Detected
+                  </h4>
+                  <p className="text-xs text-amber-800 dark:text-amber-300/90 mt-0.5">
+                    {extractedData.discrepancyMessage ||
+                      `Grand Total is ₹${extractedData.totalAmount.toFixed(2)}, but item sum (₹${(extractedData.itemsSum || 0).toFixed(2)}) + tax (₹${extractedData.taxAmount.toFixed(2)}) equals ₹${(extractedData.calculatedTotal || 0).toFixed(2)}.`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSyncTotalWithItems}
+                className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow-xs cursor-pointer self-start sm:self-auto"
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                <span>Reconcile to ₹{(extractedData.calculatedTotal || 0).toFixed(2)}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Zero Amount Alert Banner */}
+          {extractedData.totalAmount === 0 && (
+            <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-start sm:items-center gap-3">
+                <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+                <div>
+                  <h4 className="text-xs sm:text-sm font-bold text-rose-950 dark:text-rose-200">
+                    Grand Total is ₹0.00
+                  </h4>
+                  <p className="text-xs text-rose-800 dark:text-rose-300/90 mt-0.5">
+                    The OCR engine could not automatically recognize a non-zero grand total. Check the document scan on the right and enter the amount.
+                  </p>
+                </div>
+              </div>
+              {extractedData.items.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSyncTotalWithItems}
+                  className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow-xs cursor-pointer self-start sm:self-auto"
+                >
+                  <Calculator className="w-3.5 h-3.5" />
+                  <span>Use Sum of Items (₹{(extractedData.itemsSum || 0).toFixed(2)})</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Status Bar */}
+          <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300">
-                <FileCheck2 className="w-6 h-6" />
+              <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <FileCheck2 className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                <h3 className="text-xs sm:text-sm font-bold text-emerald-950 dark:text-emerald-200">
                   OCR Entity Extraction Succeeded
                 </h3>
                 <p className="text-xs text-emerald-800/80 dark:text-emerald-300/80 mt-0.5">
@@ -628,25 +669,33 @@ export const UploadOCRPage: React.FC = () => {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
+                onClick={handleRetryExtraction}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 cursor-pointer"
+                title="Re-run OCR engine"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-sky-500" />
+                <span>Retry Scan</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setExtractedData(null);
                   setIsManualModalOpen(true);
                 }}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1"
-                title="Discard OCR values and fill details manually"
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 cursor-pointer"
               >
                 <PlusCircle className="w-3.5 h-3.5 text-emerald-500" />
                 <span>Enter Manually</span>
               </button>
               <button
                 onClick={() => setExtractedData(null)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800 transition-colors"
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 Scan Another
               </button>
               <button
                 onClick={handleSaveToVault}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 shadow-md shadow-emerald-600/20 active:scale-95 transition-all"
+                className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 shadow-md shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer"
               >
                 <span>Save to Vault</span>
                 <ArrowRight className="w-4 h-4" />
@@ -658,8 +707,13 @@ export const UploadOCRPage: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Left 2 Cols: Editable Fields */}
             <div className="lg:col-span-2 p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-5">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white pb-3 border-b border-slate-100 dark:border-slate-800">
-                Extracted Receipt Information
+              <h3 className="text-base font-bold text-slate-900 dark:text-white pb-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <span>Extracted Receipt Information</span>
+                {extractedData.isTotalDiscrepant && (
+                  <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-2.5 py-0.5 rounded-lg border border-amber-200 dark:border-amber-800">
+                    Math Needs Review
+                  </span>
+                )}
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -680,15 +734,15 @@ export const UploadOCRPage: React.FC = () => {
                     onChange={(e) =>
                       setExtractedData({ ...extractedData, merchantName: e.target.value })
                     }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
                   />
                 </div>
 
-                {/* Invoice Number */}
+                {/* Invoice / Bill Number */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Invoice / Receipt #
+                      Invoice / Bill #
                     </label>
                     {renderConfidenceBadge(
                       extractedData.invoiceConfidence,
@@ -701,7 +755,11 @@ export const UploadOCRPage: React.FC = () => {
                     onChange={(e) =>
                       setExtractedData({ ...extractedData, invoiceNumber: e.target.value })
                     }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border bg-white dark:bg-slate-800 font-mono text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden ${
+                      extractedData.invoiceNumber === 'NOT_DETECTED' || extractedData.invoiceConfidence < 50
+                        ? 'border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white'
+                    }`}
                   />
                 </div>
 
@@ -722,15 +780,61 @@ export const UploadOCRPage: React.FC = () => {
                     onChange={(e) =>
                       setExtractedData({ ...extractedData, purchaseDate: e.target.value })
                     }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
                   />
+                </div>
+
+                {/* Purchase Time */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Purchase Time
+                    </label>
+                    <span className="text-[10px] text-slate-400 font-mono">Optional</span>
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="e.g. 07:45 PM"
+                    value={extractedData.purchaseTime || ''}
+                    onChange={(e) =>
+                      setExtractedData({ ...extractedData, purchaseTime: e.target.value })
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
+                  />
+                </div>
+
+                {/* Subtotal */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Subtotal Amount (₹)
+                    </label>
+                    <span className="text-[10px] text-slate-400 font-mono">Pre-Tax</span>
+                  </div>
+                  <div className="relative">
+                    <span className="absolute left-3.5 top-2.5 text-xs sm:text-sm font-bold text-slate-400">
+                      ₹
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={extractedData.subtotalAmount ?? extractedData.itemsSum ?? 0}
+                      onChange={(e) =>
+                        setExtractedData({
+                          ...extractedData,
+                          subtotalAmount: parseFloat(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
+                    />
+                  </div>
                 </div>
 
                 {/* Total Amount in INR */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Total Amount (₹)
+                      Grand Total Amount (₹)
                     </label>
                     {renderConfidenceBadge(
                       extractedData.amountConfidence,
@@ -751,7 +855,11 @@ export const UploadOCRPage: React.FC = () => {
                           totalAmount: parseFloat(e.target.value) || 0,
                         })
                       }
-                      className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs sm:text-sm font-bold focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                      className={`w-full pl-8 pr-3.5 py-2.5 rounded-xl border bg-white dark:bg-slate-800 font-mono text-xs sm:text-sm font-bold focus:ring-2 focus:ring-sky-500 focus:outline-hidden ${
+                        extractedData.totalAmount === 0 || extractedData.isTotalDiscrepant
+                          ? 'border-rose-400 dark:border-rose-700 text-rose-600 dark:text-rose-300'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white'
+                      }`}
                     />
                   </div>
                 </div>
@@ -781,7 +889,34 @@ export const UploadOCRPage: React.FC = () => {
                           taxAmount: parseFloat(e.target.value) || 0,
                         })
                       }
-                      className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                      className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
+                    />
+                  </div>
+                </div>
+
+                {/* Round Off Amount */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Round Off (₹)
+                    </label>
+                    <span className="text-[10px] text-slate-400 font-mono">Adjustment</span>
+                  </div>
+                  <div className="relative">
+                    <span className="absolute left-3.5 top-2.5 text-xs sm:text-sm font-bold text-slate-400">
+                      ₹
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={extractedData.roundOffAmount ?? 0}
+                      onChange={(e) =>
+                        setExtractedData({
+                          ...extractedData,
+                          roundOffAmount: parseFloat(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
                     />
                   </div>
                 </div>
@@ -805,7 +940,7 @@ export const UploadOCRPage: React.FC = () => {
                         category: e.target.value as ExpenseCategory,
                       })
                     }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
                   >
                     {categories.map((c) => (
                       <option key={c} value={c}>
@@ -834,7 +969,7 @@ export const UploadOCRPage: React.FC = () => {
                         paymentMethod: e.target.value as PaymentMethod,
                       })
                     }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
                   >
                     {paymentMethods.map((m) => (
                       <option key={m} value={m}>
@@ -843,61 +978,11 @@ export const UploadOCRPage: React.FC = () => {
                     ))}
                   </select>
                 </div>
-
-                {/* Return Deadline */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Return Deadline
-                    </label>
-                    {renderConfidenceBadge(
-                      extractedData.returnConfidence,
-                      extractedData.returnConfidenceLevel
-                    )}
-                  </div>
-                  <input
-                    type="date"
-                    value={extractedData.returnDeadline || ''}
-                    onChange={(e) =>
-                      setExtractedData({
-                        ...extractedData,
-                        returnDeadline: e.target.value,
-                        hasReturnWindow: !!e.target.value,
-                      })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                  />
-                </div>
-
-                {/* Warranty Expiry */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Warranty Expiry
-                    </label>
-                    {renderConfidenceBadge(
-                      extractedData.warrantyConfidence,
-                      extractedData.warrantyConfidenceLevel
-                    )}
-                  </div>
-                  <input
-                    type="date"
-                    value={extractedData.warrantyExpiryDate || ''}
-                    onChange={(e) =>
-                      setExtractedData({
-                        ...extractedData,
-                        warrantyExpiryDate: e.target.value,
-                        hasWarranty: !!e.target.value,
-                      })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                  />
-                </div>
               </div>
 
               {/* Line items section */}
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-                <div className="flex items-center justify-between mb-3">
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
                       Purchased Items ({extractedData.items.length})
@@ -907,29 +992,60 @@ export const UploadOCRPage: React.FC = () => {
                       extractedData.itemsConfidenceLevel
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleAddItem}
-                    className="flex items-center gap-1 text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add Item
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSyncTotalWithItems}
+                      className="flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                      title="Sync Grand Total with sum of line items"
+                    >
+                      <Calculator className="w-3.5 h-3.5" /> Auto-Calculate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddItem}
+                      className="flex items-center gap-1 text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Item
+                    </button>
+                  </div>
+                </div>
+
+                {/* Table Header */}
+                <div className="hidden sm:grid grid-cols-12 gap-2 text-[11px] font-bold text-slate-500 uppercase px-2">
+                  <div className="col-span-5">Product / Description</div>
+                  <div className="col-span-2">Unit / Size</div>
+                  <div className="col-span-1 text-center">Qty</div>
+                  <div className="col-span-2 text-right">Rate (₹)</div>
+                  <div className="col-span-1 text-right">Total (₹)</div>
+                  <div className="col-span-1 text-center">Action</div>
                 </div>
 
                 <div className="space-y-2">
                   {extractedData.items.map((item) => (
                     <div
                       key={item.id}
-                      className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700"
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 items-center"
                     >
-                      <input
-                        type="text"
-                        value={item.name}
-                        onChange={(e) => handleUpdateItem(item.id, 'name', e.target.value)}
-                        placeholder="Item name"
-                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium focus:outline-none"
-                      />
-                      <div className="w-16">
+                      <div className="sm:col-span-5">
+                        <input
+                          type="text"
+                          value={item.name}
+                          onChange={(e) => handleUpdateItem(item.id, 'name', e.target.value)}
+                          placeholder="Product Name"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium focus:outline-hidden"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <input
+                          type="text"
+                          value={item.unit || ''}
+                          onChange={(e) => handleUpdateItem(item.id, 'unit', e.target.value)}
+                          placeholder="e.g. 5kg, 1L"
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-center font-mono focus:outline-hidden"
+                        />
+                      </div>
+                      <div className="sm:col-span-1">
                         <input
                           type="number"
                           value={item.quantity}
@@ -938,32 +1054,56 @@ export const UploadOCRPage: React.FC = () => {
                           }
                           min="1"
                           placeholder="Qty"
-                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-center font-mono focus:outline-none"
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-center font-mono focus:outline-hidden"
                         />
                       </div>
-                      <div className="w-24">
+                      <div className="sm:col-span-2">
                         <input
                           type="number"
+                          step="0.01"
                           value={item.unitPrice}
                           onChange={(e) =>
                             handleUpdateItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)
                           }
-                          placeholder="Price"
-                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-right font-mono focus:outline-none"
+                          placeholder="Rate"
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-right font-mono focus:outline-hidden"
                         />
                       </div>
-                      <span className="w-24 text-right text-xs font-mono font-bold text-slate-800 dark:text-slate-200">
-                        {formatINR(item.totalPrice)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveItem(item.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="sm:col-span-1 text-right">
+                        <span className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200">
+                          {formatINR(item.totalPrice)}
+                        </span>
+                      </div>
+                      <div className="sm:col-span-1 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveItem(item.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
+                          title="Remove item"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 mx-auto" />
+                        </button>
+                      </div>
                     </div>
                   ))}
+                </div>
+
+                {/* Subtotal Summary Footer */}
+                <div className="p-3 rounded-xl bg-slate-100/70 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between text-xs font-semibold gap-2">
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Line Items Total: <span className="font-mono font-bold text-slate-900 dark:text-white">{formatINR(extractedData.itemsSum ?? extractedData.items.reduce((s, i) => s + i.totalPrice, 0))}</span>
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Tax (CGST+SGST): <span className="font-mono font-bold text-slate-900 dark:text-white">{formatINR(extractedData.taxAmount || 0)}</span>
+                  </span>
+                  {extractedData.roundOffAmount ? (
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Round Off: <span className="font-mono font-bold text-slate-900 dark:text-white">{formatINR(extractedData.roundOffAmount)}</span>
+                    </span>
+                  ) : null}
+                  <span className="text-slate-900 dark:text-white font-bold">
+                    Reconciled Total: <span className="font-mono text-sky-600 dark:text-sky-400">{formatINR(extractedData.calculatedTotal ?? extractedData.totalAmount)}</span>
+                  </span>
                 </div>
               </div>
 
@@ -979,7 +1119,7 @@ export const UploadOCRPage: React.FC = () => {
                     setExtractedData({ ...extractedData, notes: e.target.value })
                   }
                   placeholder="Add any personal tags or warranty claim instructions..."
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium focus:ring-2 focus:ring-sky-500 focus:outline-hidden"
                 />
               </div>
 
@@ -988,7 +1128,7 @@ export const UploadOCRPage: React.FC = () => {
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                      Raw In-Browser OCR Extraction (Tesseract Neural Engine):
+                      Raw OCR Extraction Telemetry:
                     </span>
                     <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono">
                       Real Document Text

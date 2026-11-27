@@ -47,8 +47,12 @@ export interface ReceiptLineItem {
   id: string;
   name: string;
   quantity: number;
+  unit?: string;
   unitPrice: number;
   totalPrice: number;
+  discount?: number;
+  tax?: number;
+  confidence?: number;
   category?: string;
   warrantyMonths?: number;
 }
@@ -59,10 +63,15 @@ export interface Receipt {
   merchantLogo?: string;
   invoiceNumber: string;
   purchaseDate: string; // ISO date string YYYY-MM-DD
+  purchaseTime?: string; // HH:mm:ss or HH:mm AM/PM
   totalAmount: number;
+  subtotalAmount?: number;
   taxAmount: number; // GST amount
   cgstAmount?: number;
   sgstAmount?: number;
+  igstAmount?: number;
+  discountAmount?: number;
+  roundOffAmount?: number;
   currency: string; // 'INR'
   category: ExpenseCategory;
   paymentMethod: PaymentMethod;

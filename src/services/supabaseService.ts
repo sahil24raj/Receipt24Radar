@@ -176,6 +176,72 @@ export const dbInsertReceipt = async (receipt: Receipt, userId: string): Promise
   };
 };
 
+export const dbUpdateReceipt = async (receipt: Receipt, userId: string): Promise<boolean> => {
+  if (!isSupabaseConfigured()) {
+    return true;
+  }
+
+  const updateRecord = {
+    merchant_name: receipt.merchantName,
+    invoice_number: receipt.invoiceNumber,
+    purchase_date: receipt.purchaseDate,
+    purchase_time: receipt.purchaseTime || null,
+    total_amount: receipt.totalAmount,
+    subtotal_amount: receipt.subtotalAmount || null,
+    tax_amount: receipt.taxAmount,
+    cgst_amount: receipt.cgstAmount || 0,
+    sgst_amount: receipt.sgstAmount || 0,
+    igst_amount: receipt.igstAmount || 0,
+    discount_amount: receipt.discountAmount || 0,
+    round_off_amount: receipt.roundOffAmount || 0,
+    currency: receipt.currency,
+    category: receipt.category,
+    payment_method: receipt.paymentMethod,
+    status: receipt.status,
+    has_warranty: receipt.hasWarranty,
+    warranty_expiry_date: receipt.warrantyExpiryDate || null,
+    warranty_status: receipt.warrantyStatus,
+    warranty_duration_months: receipt.warrantyDurationMonths || 0,
+    has_return_window: receipt.hasReturnWindow,
+    return_deadline: receipt.returnDeadline || null,
+    return_status: receipt.returnStatus,
+    notes: receipt.notes || null,
+    tags: receipt.tags,
+    is_duplicate_flagged: receipt.isDuplicateFlagged || false,
+    updated_at: new Date().toISOString(),
+  };
+
+  const { error: updateError } = await supabase
+    .from('receipts')
+    .update(updateRecord)
+    .eq('id', receipt.id)
+    .eq('user_id', userId);
+
+  if (updateError) {
+    console.warn('Error updating receipt in Supabase:', updateError);
+    return false;
+  }
+
+  // Replace line items cleanly if receipt has items
+  if (receipt.items) {
+    await supabase.from('receipt_line_items').delete().eq('receipt_id', receipt.id);
+    if (receipt.items.length > 0) {
+      const lineItemRecords = receipt.items.map((item) => ({
+        receipt_id: receipt.id,
+        item_name: item.name,
+        quantity: item.quantity,
+        unit_price: item.unitPrice,
+        total_price: item.totalPrice,
+        category_override: item.category || null,
+        warranty_months: item.warrantyMonths || 0,
+      }));
+      await supabase.from('receipt_line_items').insert(lineItemRecords);
+    }
+  }
+
+  return true;
+};
+
 export const dbDeleteReceipt = async (receiptId: string): Promise<boolean> => {
   if (!isSupabaseConfigured()) {
     return true;

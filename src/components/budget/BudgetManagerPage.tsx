@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { formatINR } from '../../lib/utils';
+import { computeCategoryBreakdown, roundINR } from '../../services/analyticsService';
 import {
   WalletCards,
   CheckCircle2,
@@ -22,7 +23,7 @@ export const BudgetManagerPage: React.FC = () => {
     updateBudgetCategory,
     deleteBudgetCategory,
     setTotalMonthlyBudget,
-    receipts,
+    canonicalMetrics,
     setIsBudgetModalOpen,
   } = useApp();
 
@@ -31,20 +32,20 @@ export const BudgetManagerPage: React.FC = () => {
   const [isEditingTotal, setIsEditingTotal] = useState<boolean>(false);
   const [tempTotal, setTempTotal] = useState<number>(budget.totalBudget || 50000);
   const [selectedMonth, setSelectedMonth] = useState<string>(
-    budget.month || new Date().toISOString().slice(0, 7)
+    canonicalMetrics.activeMonthKey
   );
 
-  // Recalculate spent per category from live receipts for selected month
-  const categorySpentMap: { [key: string]: number } = {};
-  const monthReceipts = receipts.filter((r) =>
+  // Recalculate spent per category using the canonical product-level aggregator
+  const monthReceipts = canonicalMetrics.activeReceipts.filter((r) =>
     selectedMonth ? r.purchaseDate.startsWith(selectedMonth) : true
   );
-
-  monthReceipts.forEach((r) => {
-    categorySpentMap[r.category] = (categorySpentMap[r.category] || 0) + r.totalAmount;
+  const categoryBreakdown = computeCategoryBreakdown(monthReceipts);
+  const categorySpentMap: { [key: string]: number } = {};
+  categoryBreakdown.forEach((c) => {
+    categorySpentMap[c.name] = c.value;
   });
 
-  const totalSpent = Object.values(categorySpentMap).reduce((a, b) => a + b, 0);
+  const totalSpent = roundINR(Object.values(categorySpentMap).reduce((a, b) => a + b, 0));
   const remainingTotal = Math.max(0, budget.totalBudget - totalSpent);
   const totalPercent =
     budget.totalBudget > 0

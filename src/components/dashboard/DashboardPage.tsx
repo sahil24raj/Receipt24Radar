@@ -38,9 +38,8 @@ import {
 export const DashboardPage: React.FC = () => {
   const {
     user,
-    receipts,
     budget,
-    spendingTrends,
+    canonicalMetrics,
     duplicateAlert,
     dismissDuplicateAlert,
     resolveDuplicateAsRefunded,
@@ -51,51 +50,27 @@ export const DashboardPage: React.FC = () => {
     setIsBudgetModalOpen,
   } = useApp();
 
-  const activeMonthKey = budget.month || new Date().toISOString().slice(0, 7);
-  const activeMonthName = (() => {
-    try {
-      const [y, m] = activeMonthKey.split('-');
-      return new Date(Number(y), Number(m) - 1, 1).toLocaleDateString('en-US', {
-        month: 'long',
-        year: 'numeric',
-      });
-    } catch {
-      return 'Current Billing Cycle';
-    }
-  })();
+  const {
+    activeMonthLabel,
+    activeReceipts,
+    monthlySpend: totalSpendThisMonth,
+    monthOverMonthChangePct,
+    totalReceiptCount: totalReceiptsCount,
+    verifiedHashCount,
+    tamperedCount,
+    hashVerificationPercent,
+    budgetRemaining,
+    budgetUtilizationPercent,
+    monthlyCategoryBreakdown: categoryChartData,
+    spendingTrends,
+    warrantyStats,
+  } = canonicalMetrics;
 
-  // Metrics calculations
-  const totalSpendThisMonth = receipts
-    .filter((r) => r.purchaseDate.startsWith(activeMonthKey))
-    .reduce((sum, r) => sum + r.totalAmount, 0);
-
-  const totalReceiptsCount = receipts.length;
-
-  const budgetRemaining = Math.max(0, budget.totalBudget - totalSpendThisMonth);
-  const budgetUtilizationPercent = Math.min(
-    100,
-    Math.round((totalSpendThisMonth / budget.totalBudget) * 100)
-  );
-
-  // Warranty / Return upcoming alerts
-  const expiringWarranties = receipts.filter(
-    (r) => r.hasWarranty && r.warrantyStatus === 'EXPIRING_SOON'
-  );
-  const expiringReturns = receipts.filter(
-    (r) => r.hasReturnWindow && r.returnStatus === 'EXPIRING_SOON'
-  );
-  const totalUpcomingAlerts = expiringWarranties.length + expiringReturns.length;
-
-  // Category breakdown for Donut chart
-  const categoryMap: { [key: string]: number } = {};
-  receipts.forEach((r) => {
-    categoryMap[r.category] = (categoryMap[r.category] || 0) + r.totalAmount;
-  });
-
-  const categoryChartData = Object.entries(categoryMap).map(([name, value]) => ({
-    name,
-    value,
-  }));
+  const {
+    expiringWarranties,
+    expiringReturns,
+    upcomingDeadlinesCount: totalUpcomingAlerts,
+  } = warrantyStats;
 
   const CATEGORY_COLORS = [
     '#0284c7', // Sky
@@ -108,8 +83,8 @@ export const DashboardPage: React.FC = () => {
     '#6366f1', // Indigo
   ];
 
-  // Recent 6 receipts
-  const recentReceipts = [...receipts]
+  // Recent 7 active receipts
+  const recentReceipts = [...activeReceipts]
     .sort((a, b) => new Date(b.purchaseDate).getTime() - new Date(a.purchaseDate).getTime())
     .slice(0, 7);
 
@@ -122,7 +97,7 @@ export const DashboardPage: React.FC = () => {
             {getGreeting(user?.name ? user.name.split(' ')[0] : 'Sahil')}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Financial vault encrypted. Here is your expense intelligence & warranty radar for {activeMonthName}.
+            Financial vault encrypted. Here is your expense intelligence & warranty radar for {activeMonthLabel}.
           </p>
         </div>
 
@@ -210,10 +185,16 @@ export const DashboardPage: React.FC = () => {
               {formatINR(totalSpendThisMonth)}
             </div>
             <div className="flex items-center gap-1.5 mt-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-              <span className="flex items-center">
-                <ArrowUpRight className="w-3.5 h-3.5" /> +12.4%
-              </span>
-              <span className="text-slate-400 dark:text-slate-500 font-normal">vs last month</span>
+              {monthOverMonthChangePct !== null ? (
+                <>
+                  <span className={`flex items-center ${monthOverMonthChangePct > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                    <ArrowUpRight className="w-3.5 h-3.5" /> {monthOverMonthChangePct >= 0 ? '+' : ''}{monthOverMonthChangePct}%
+                  </span>
+                  <span className="text-slate-400 dark:text-slate-500 font-normal">vs last month</span>
+                </>
+              ) : (
+                <span className="text-slate-400 dark:text-slate-500 font-normal">Current cycle ({activeMonthLabel})</span>
+              )}
             </div>
           </div>
         </div>
@@ -233,8 +214,8 @@ export const DashboardPage: React.FC = () => {
               {totalReceiptsCount} <span className="text-sm font-semibold text-slate-400">files</span>
             </div>
             <div className="flex items-center gap-1.5 mt-2 text-xs font-medium text-teal-600 dark:text-teal-400">
-              <span>100% SHA-256 Verified</span>
-              <span className="text-slate-400 font-normal">• 0 tampered</span>
+              <span>{hashVerificationPercent}% SHA-256 Verified ({verifiedHashCount}/{totalReceiptsCount})</span>
+              <span className="text-slate-400 font-normal">• {tamperedCount} unverified</span>
             </div>
           </div>
         </div>
@@ -287,7 +268,7 @@ export const DashboardPage: React.FC = () => {
               {totalUpcomingAlerts} <span className="text-sm font-semibold text-slate-400">deadlines</span>
             </div>
             <div className="flex items-center gap-1.5 mt-2 text-xs font-medium text-amber-600 dark:text-amber-400">
-              <span>Action required</span>
+              <span>{totalUpcomingAlerts > 0 ? 'Action required' : 'All coverage healthy'}</span>
               <span className="text-slate-400 font-normal">• Click to review</span>
             </div>
           </div>
@@ -668,7 +649,7 @@ export const DashboardPage: React.FC = () => {
             onClick={() => setActivePage('vault')}
             className="text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline"
           >
-            Open Full Vault ({receipts.length})
+            Open Full Vault ({totalReceiptsCount})
           </button>
         </div>
 

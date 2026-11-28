@@ -56,7 +56,7 @@ export const ManualExpenseModal: React.FC = () => {
     if (!formData.merchantName || !formData.totalAmount) return;
 
     const total = parseFloat(formData.totalAmount) || 0;
-    const tax = parseFloat(formData.taxAmount) || (total * 0.18 / 1.18);
+    const tax = formData.taxAmount.trim() !== '' ? (parseFloat(formData.taxAmount) || 0) : 0;
     const id = `rcpt_manual_${Date.now()}`;
     const hash = generateSHA256(formData.merchantName + total + Date.now());
 
@@ -67,10 +67,11 @@ export const ManualExpenseModal: React.FC = () => {
       purchaseDate: formData.purchaseDate,
       totalAmount: total,
       taxAmount: Number(tax.toFixed(2)),
-      cgstAmount: Number((tax / 2).toFixed(2)),
-      sgstAmount: Number((tax / 2).toFixed(2)),
+      cgstAmount: tax > 0 ? Number((tax / 2).toFixed(2)) : 0,
+      sgstAmount: tax > 0 ? Number((tax / 2).toFixed(2)) : 0,
       currency: 'INR',
       category: formData.category,
+      manualCategoryOverride: true,
       paymentMethod: formData.paymentMethod,
       status: 'VERIFIED',
       items: [
@@ -80,11 +81,12 @@ export const ManualExpenseModal: React.FC = () => {
           quantity: 1,
           unitPrice: total,
           totalPrice: total,
+          category: formData.category,
         },
       ],
       hasWarranty: formData.hasWarranty,
-      warrantyExpiryDate: formData.hasWarranty ? formData.warrantyExpiryDate : undefined,
-      warrantyStatus: formData.hasWarranty ? 'ACTIVE' : 'NO_WARRANTY',
+      warrantyExpiryDate: formData.hasWarranty && formData.warrantyExpiryDate ? formData.warrantyExpiryDate : undefined,
+      warrantyStatus: formData.hasWarranty ? (formData.warrantyExpiryDate ? 'ACTIVE' : 'UNKNOWN') : 'NO_WARRANTY',
       hasReturnWindow: formData.hasReturnWindow,
       returnDeadline: formData.hasReturnWindow ? formData.returnDeadline : undefined,
       returnStatus: formData.hasReturnWindow ? 'ELIGIBLE' : 'NOT_RETURNABLE',

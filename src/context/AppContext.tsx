@@ -19,11 +19,17 @@ import {
 import {
   dbFetchReceipts,
   dbInsertReceipt,
+  dbUpdateReceipt,
   dbDeleteReceipt,
   dbBulkDeleteReceipts,
   dbFetchBudget,
   dbSaveBudget,
 } from '../services/supabaseService';
+import {
+  computeCanonicalDashboardState,
+  normalizeReceipt,
+  CanonicalDashboardState,
+} from '../services/analyticsService';
 
 export type PageView =
   | 'dashboard'
@@ -66,9 +72,10 @@ interface AppContextType {
   dismissDuplicateAlert: (id: string) => void;
   resolveDuplicateAsRefunded: (id: string) => void;
 
-  // Budget & Trends
+  // Budget & Trends & Canonical SSOT Metrics
   budget: Budget;
   spendingTrends: SpendingTrendPoint[];
+  canonicalMetrics: CanonicalDashboardState;
   setTotalMonthlyBudget: (total: number, month?: string) => void;
   updateBudgetCategory: (category: string, allocated: number) => void;
   addBudgetCategory: (category: ExpenseCategory, allocated: number, color?: string) => void;
@@ -133,48 +140,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [budget, setBudget] = useState<Budget>(() => {
+    const currentYM = new Date().toISOString().slice(0, 7);
     const saved = localStorage.getItem('receipt_radar_budget');
-    return saved ? JSON.parse(saved) : mockMonthlyBudget;
+    if (saved) {
+      try {
+        const parsed: Budget = JSON.parse(saved);
+        return { ...parsed, month: currentYM };
+      } catch {
+        return { ...mockMonthlyBudget, month: currentYM };
+      }
+    }
+    return { ...mockMonthlyBudget, month: currentYM };
   });
 
+  const canonicalMetrics = React.useMemo(() => {
+    return computeCanonicalDashboardState(receipts, budget);
+  }, [receipts, budget]);
+
   const dynamicBudget: Budget = React.useMemo(() => {
+    const monthCatMap: Record<string, number> = {};
+    canonicalMetrics.monthlyCategoryBreakdown.forEach((c) => {
+      monthCatMap[c.name] = c.value;
+    });
     return {
       ...budget,
-      categories: budget.categories.map((c) => {
-        const spent = receipts
-          .filter((r) => r.category === c.category)
-          .reduce((sum, r) => sum + r.totalAmount, 0);
-        return {
-          ...c,
-          spentAmount: spent,
-        };
-      }),
+      month: canonicalMetrics.activeMonthKey,
+      categories: budget.categories.map((c) => ({
+        ...c,
+        spentAmount: monthCatMap[c.category] || 0,
+      })),
     };
-  }, [budget, receipts]);
+  }, [budget, canonicalMetrics]);
 
-  const dynamicSpendingTrends: SpendingTrendPoint[] = React.useMemo(() => {
-    if (receipts.length === 0) return [];
-    const monthMap: Record<string, { totalSpend: number; count: number }> = {};
-    receipts.forEach((r) => {
-      const ym = r.purchaseDate.slice(0, 7);
-      if (!monthMap[ym]) monthMap[ym] = { totalSpend: 0, count: 0 };
-      monthMap[ym].totalSpend += r.totalAmount;
-      monthMap[ym].count += 1;
-    });
-    const months = Object.keys(monthMap).sort();
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return months.map((ym) => {
-      const parts = ym.split('-');
-      const year = parts[0];
-      const mIdx = parseInt(parts[1], 10) - 1;
-      return {
-        month: `${monthNames[mIdx]} ${year}`,
-        totalSpend: monthMap[ym].totalSpend,
-        receiptCount: monthMap[ym].count,
-        budgetLimit: budget.totalBudget,
-      };
-    });
-  }, [receipts, budget.totalBudget]);
+  const dynamicSpendingTrends: SpendingTrendPoint[] = canonicalMetrics.spendingTrends;
 
   const [duplicateAlert, setDuplicateAlert] = useState<DuplicateAlert | null>(null);
   const [activePage, setActivePage] = useState<PageView>('dashboard');
@@ -489,10 +487,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addReceipt = (receipt: Receipt) => {
-    setReceipts((prev) => [receipt, ...prev]);
+    const normalized = normalizeReceipt(receipt);
+    setReceipts((prev) => [normalized, ...prev]);
 
     if (isSupabaseConfigured() && user) {
-      dbInsertReceipt(receipt, user.id).catch((err) => {
+      dbInsertReceipt(normalized, user.id).catch((err) => {
         console.warn('Notice: Background Supabase insert synced locally:', err);
       });
     }
@@ -500,19 +499,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast({
       type: 'success',
       title: 'Receipt Stored Privately',
-      message: `${receipt.merchantName} (₹${receipt.totalAmount.toLocaleString('en-IN')}) verified & SHA-256 hashed.`,
+      message: `${normalized.merchantName} (₹${normalized.totalAmount.toLocaleString('en-IN')}) verified & SHA-256 hashed.`,
     });
   };
 
   const updateReceipt = (updated: Receipt) => {
-    setReceipts((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-    if (selectedReceiptForDetail?.id === updated.id) {
-      setSelectedReceiptForDetail(updated);
+    const normalized = normalizeReceipt({
+      ...updated,
+      updatedAt: new Date().toISOString(),
+    });
+    setReceipts((prev) => prev.map((r) => (r.id === normalized.id ? normalized : r)));
+    if (selectedReceiptForDetail?.id === normalized.id) {
+      setSelectedReceiptForDetail(normalized);
+    }
+    if (isSupabaseConfigured() && user) {
+      dbUpdateReceipt(normalized, user.id).catch((err) => {
+        console.warn('Notice: Background Supabase update synced locally:', err);
+      });
     }
     showToast({
       type: 'success',
       title: 'Receipt Updated',
-      message: 'Changes saved to encrypted vault.',
+      message: 'Changes saved & synchronized across all dashboard analytics.',
     });
   };
 
@@ -705,6 +713,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resolveDuplicateAsRefunded,
         budget: dynamicBudget,
         spendingTrends: dynamicSpendingTrends,
+        canonicalMetrics,
         setTotalMonthlyBudget,
         updateBudgetCategory,
         addBudgetCategory,

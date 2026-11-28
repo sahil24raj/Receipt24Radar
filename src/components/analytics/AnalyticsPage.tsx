@@ -26,54 +26,20 @@ import {
 } from 'recharts';
 
 export const AnalyticsPage: React.FC = () => {
-  const { receipts } = useApp();
+  const { canonicalMetrics } = useApp();
 
-  // Metrics
-  const totalSpend = receipts.reduce((sum, r) => sum + r.totalAmount, 0);
-  const totalTaxGST = receipts.reduce((sum, r) => sum + r.taxAmount, 0);
-  const avgReceiptAmount = receipts.length > 0 ? totalSpend / receipts.length : 0;
+  const {
+    activeReceiptCount,
+    allTimeNetSpend: totalSpend,
+    totalTaxAllTime: totalTaxGST,
+    averageTransactionValue: avgReceiptAmount,
+    hashVerificationPercent,
+    merchantBreakdown,
+    allTimeCategoryBreakdown: categoryChartData,
+    paymentMethodBreakdown: paymentChartData,
+  } = canonicalMetrics;
 
-  // Merchant Ranking
-  const merchantMap: { [key: string]: { count: number; total: number } } = {};
-  receipts.forEach((r) => {
-    if (!merchantMap[r.merchantName]) {
-      merchantMap[r.merchantName] = { count: 0, total: 0 };
-    }
-    merchantMap[r.merchantName].count += 1;
-    merchantMap[r.merchantName].total += r.totalAmount;
-  });
-
-  const merchantChartData = Object.entries(merchantMap)
-    .map(([name, data]) => ({
-      name,
-      total: data.total,
-      count: data.count,
-    }))
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 6);
-
-  // Category breakdown
-  const categoryMap: { [key: string]: number } = {};
-  receipts.forEach((r) => {
-    categoryMap[r.category] = (categoryMap[r.category] || 0) + r.totalAmount;
-  });
-
-  const categoryChartData = Object.entries(categoryMap).map(([name, value]) => ({
-    name,
-    value,
-    percent: Math.round((value / totalSpend) * 100),
-  }));
-
-  // Payment method breakdown
-  const paymentMap: { [key: string]: number } = {};
-  receipts.forEach((r) => {
-    paymentMap[r.paymentMethod] = (paymentMap[r.paymentMethod] || 0) + r.totalAmount;
-  });
-
-  const paymentChartData = Object.entries(paymentMap).map(([name, value]) => ({
-    name,
-    value,
-  }));
+  const merchantChartData = merchantBreakdown.slice(0, 6);
 
   const COLORS = ['#0284c7', '#0d9488', '#f97316', '#8b5cf6', '#ec4899', '#eab308', '#10b981'];
 
@@ -99,7 +65,7 @@ export const AnalyticsPage: React.FC = () => {
           <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mt-2">
             {formatINR(totalSpend)}
           </div>
-          <p className="text-xs text-slate-500 mt-1 font-medium">Across {receipts.length} verified purchases</p>
+          <p className="text-xs text-slate-500 mt-1 font-medium">Across {activeReceiptCount} active verified purchases</p>
         </div>
 
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
@@ -130,7 +96,7 @@ export const AnalyticsPage: React.FC = () => {
             <FileCheck2 className="w-4 h-4 text-cyan-500" />
           </div>
           <div className="text-2xl sm:text-3xl font-extrabold text-cyan-600 dark:text-cyan-400 mt-2">
-            100%
+            {hashVerificationPercent}%
           </div>
           <p className="text-xs text-slate-500 mt-1 font-medium">All invoices backed by SHA-256 proofs</p>
         </div>

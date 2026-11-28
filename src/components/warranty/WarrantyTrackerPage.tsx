@@ -17,21 +17,19 @@ import {
 } from 'lucide-react';
 
 export const WarrantyTrackerPage: React.FC = () => {
-  const { receipts, setSelectedReceiptForDetail } = useApp();
+  const { canonicalMetrics, setSelectedReceiptForDetail } = useApp();
   const [tab, setTab] = useState<'all' | 'warranties' | 'returns'>('all');
   const [search, setSearch] = useState('');
 
-  // Warranties
-  const warrantyReceipts = receipts.filter((r) => r.hasWarranty);
-  const activeWarranties = warrantyReceipts.filter((r) => r.warrantyStatus === 'ACTIVE');
-  const expiringWarranties = warrantyReceipts.filter((r) => r.warrantyStatus === 'EXPIRING_SOON');
+  const { activeReceipts, warrantyStats } = canonicalMetrics;
+  const {
+    activeWarranties,
+    expiringWarranties,
+    eligibleReturns,
+    expiringReturns,
+  } = warrantyStats;
 
-  // Returns
-  const returnReceipts = receipts.filter((r) => r.hasReturnWindow);
-  const eligibleReturns = returnReceipts.filter((r) => r.returnStatus === 'ELIGIBLE' || r.returnStatus === 'EXPIRING_SOON');
-  const expiringReturns = returnReceipts.filter((r) => r.returnStatus === 'EXPIRING_SOON');
-
-  const filteredItems = receipts.filter((r) => {
+  const filteredItems = activeReceipts.filter((r) => {
     if (tab === 'warranties' && !r.hasWarranty) return false;
     if (tab === 'returns' && !r.hasReturnWindow) return false;
     if (search.trim()) {
